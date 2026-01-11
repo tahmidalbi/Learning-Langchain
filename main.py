@@ -1,47 +1,63 @@
 from dotenv import load_dotenv
+from langchain_core.messages import HumanMessage, ToolMessage
+from langchain_core.tools import Tool, tool
+from langchain_openai import ChatOpenAI
+from typing import Any, List
+from callbacks import AgentCallbackHandler
 
 load_dotenv()
 
-from langchain_classic import hub
-from langchain_classic.agents import AgentExecutor
-from langchain_classic.agents.react.agent import create_react_agent
-from langchain_openai import ChatOpenAI
-from langchain_tavily import TavilySearch
 
-from langchain_core.prompts import PromptTemplate
-from langchain_core.runnables import RunnableLambda
-from prompt import REACT_PROMPT_WITH_FORMAT_INSTRUCTIONS
-from schemas import AgentResponse
+def find_tool_by_name(tools: List[Tool], tool_name: str) -> Tool:
 
-tools = [TavilySearch()]
-llm = ChatOpenAI(model="gpt-4o")
-react_prompt = hub.pull("hwchase17/react")
-structured_llm = llm.with_structured_output(AgentResponse)
-react_prompt_with_format_instructions = PromptTemplate(
-    template=REACT_PROMPT_WITH_FORMAT_INSTRUCTIONS,
-    input_variables=["input", "agent_scratchpad", "tool_names"],
-).partial(format_instructions="")
+    for tool in tools:
+        if tool.name == tool_name:
+            return tool
+    raise ValueError(f"Tool wtih name {tool_name} not found")
 
-
-agent = create_react_agent(
-    llm=llm,
-    tools=tools,
-    prompt=react_prompt_with_format_instructions,
-)
-agent_executor = AgentExecutor(agent=agent, tools=tools, verbose=True)
-extract_output = RunnableLambda(lambda x: x["output"])
-
-chain = agent_executor 
-
+@tool
+def get_text_length(text:str)->int:
+    """Returns the length of a text by characters"""
+    print(f"get_text_length enter with {text=}")
+    text=text.strip("'\n").strip(
+        '"'
+    )#stripping away non alphabetic characters just in case
+    return len(text)
 
 def main():
-    result = chain.invoke(
-        input={
-            "input": "search for 3 job postings for an ai engineer using langchain in the bay area on linkedin and list their details",
-        }
-    )
-    print(result)
+    print("check")
+    tools=[get_text_length]
 
+    llm = ChatOpenAI(
+        temperature=0,
+        callbacks=[AgentCallbackHandler()],
+    ).bind_tools(tools)
+
+    messages: list[Any] = [
+        HumanMessage(content="What is the length of the word: DOG")
+    ]
+
+    while True:
+        ai_message = llm.invoke(messages)
+        messages.append(ai_message)
+
+        tool_calls = getattr(ai_message, "tool_calls", None) or []
+        if not tool_calls:
+            print(ai_message.content)
+            break
+
+        for tool_call in tool_calls:
+            tool_name = tool_call["name"]
+            tool_args = tool_call.get("args") or {}
+            tool_call_id = tool_call["id"]
+
+            tool_to_use = find_tool_by_name(tools, tool_name)
+            observation = tool_to_use.invoke(tool_args)
+            print(f"{tool_name=} {tool_args=} {observation=}")
+
+            messages.append(
+                ToolMessage(content=str(observation), tool_call_id=tool_call_id)
+            )
 
 if __name__ == "__main__":
     main()
